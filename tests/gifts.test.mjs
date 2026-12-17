@@ -212,10 +212,12 @@ test('HTML injection in delivery details is escaped in the fulfilment email',asy
 });
 
 test('Live automation cannot run on previews, use test keys, or start without an activation boundary',()=>{
-  const env={LLT_AUTOMATION_ENABLED:'true',LLT_MODE:'live',CONTEXT:'production',STRIPE_SECRET_KEY:'rk_live_example',
+  const env={LLT_AUTOMATION_ENABLED:'true',LLT_MODE:'live',SITE_ID:'site-a',STRIPE_SECRET_KEY:'rk_live_example',
     STRIPE_WEBHOOK_SECRET:'whsec_example',RESEND_API_KEY:'re_example',LLT_FROM_EMAIL:'gifts@example.com',LLT_OWNER_EMAIL:'owner@example.com',LLT_AUTOMATION_START_AT:'2026-11-13T12:00:00Z'};
-  assert.equal(configuration(env).live,true);
-  for(const change of [{CONTEXT:'deploy-preview'},{STRIPE_SECRET_KEY:'rk_test_example'},{LLT_AUTOMATION_START_AT:''},{LLT_AUTOMATION_ENABLED:'false'}]) assert.throws(()=>configuration({...env,...change}));
+  assert.equal(configuration(env,'site-a').live,true);
+  assert.throws(()=>configuration({...env,CONTEXT:'production'},null));
+  assert.throws(()=>configuration(env,'site-b'));
+  for(const change of [{CONTEXT:'deploy-preview'},{SITE_ID:''},{STRIPE_SECRET_KEY:'rk_test_example'},{LLT_AUTOMATION_START_AT:''},{LLT_AUTOMATION_ENABLED:'false'}]) assert.throws(()=>configuration({...env,...change},'site-a'));
 });
 
 test('Actual HTTP webhook rejects forged signatures; paid signed events call fulfilment; unpaid events do not',async()=>{

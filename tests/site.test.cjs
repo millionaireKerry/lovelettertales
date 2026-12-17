@@ -7,6 +7,21 @@ const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const pages = fs.readdirSync(root).filter(x => x.endsWith('.html'));
 
+test('Only main production builds bind order functions to the Netlify site', () => {
+  for (const [context, branch, expected] of [['production','main','shop-id'],['deploy-preview','main',null],['production','feature',null],['dev','main',null]]) {
+    const written = [];
+    const mock = {mkdirSync(){},readdirSync(){return [];},copyFileSync(){},cpSync(){},writeFileSync:(file,body)=>written.push([file,body])};
+    vm.runInNewContext(read('tools/build.cjs'), {
+      __dirname:path.join(root,'tools'),require:id=>id==='node:fs'?mock:require(id),
+      process:{env:{NETLIFY:'true',CONTEXT:context,BRANCH:branch,SITE_ID:'shop-id',STRIPE_SECRET_KEY:'never-embed-this'}}
+    });
+    assert.equal(written.length,1);
+    assert.equal(written[0][0],path.join(root,'server','deployment.mjs'));
+    assert.ok(written[0][1].includes('productionSite = '+JSON.stringify(expected)+';'));
+    assert.ok(!written[0][1].includes('never-embed-this'));
+  }
+});
+
 test('Every public local link, stylesheet and image resolves; fragment targets exist', () => {
   for (const file of pages.filter(x => x !== 'gift-admin.html')) {
     const html = read(file).replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');

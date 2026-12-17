@@ -9,7 +9,9 @@ buyer can add a message and print or save a PDF. No Lovable service is required.
 
 Use the variable names in `.env.example`. Real keys belong only in Netlify secret
 environment variables, scoped to Functions and the intended deploy context.
-Production requires `CONTEXT=production`, `LLT_MODE=live` and a live Stripe key.
+Production requires a Netlify production build of main, `LLT_MODE=live` and
+a live Stripe key. The build embeds the public site ID in a server-only module.
+At runtime that ID must match Netlify's SITE_ID. CONTEXT is build-only.
 Previews cannot send live mail. Test mode uses a separate store and redirects
 every message to `LLT_TEST_RECIPIENT`.
 
