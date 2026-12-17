@@ -35,8 +35,102 @@ function fixture() {
     const id='email-example-'+sent.size; sent.set(key,{payload:structuredClone(payload),id}); return id;
   };
   const service=createGiftService({store,stripe,config,send,now:()=>clock});
-  return {store,config,session,line,service,sent,fail:()=>{fail=true;},recover:()=>{fail=false;},advance:ms=>{clock+=ms;}};
+  return {store,config,session,line,service,sent,stripe,fail:()=>{fail=true;},recover:()=>{fail=false;},advance:ms=>{clock+=ms;}};
 }
+function scheduledFixture() {
+  const f=fixture();
+  f.session.created=Math.floor(Date.now()/1000)-600;
+  f.stripe.checkout.sessions.list=params=>{
+    if (params.payment_intent) {
+      assert.equal(params.payment_intent, f.config.recoveryPayment);
+      return Promise.resolve({data:[structuredClone(f.session)],has_more:false});
+    }
+    assert.equal(params.status,'complete');
+    assert.ok(params.created.gte >= f.config.start);
+    return (async function*(){yield structuredClone(f.session);})();
+  };
+  return f;
+}
+
+test('Scheduled check recovers a missed checkout and coexists with a late webhook without duplicates',async()=>{
+  const f=scheduledFixture();
+  await f.service.reconcile();
+  assert.equal(f.sent.size,2);
+  const before=await f.store.get(orderKey(f.session.id));
+  await Promise.all([f.service.reconcile(), f.service.fulfil(f.session.id)]);
+  assert.equal(f.sent.size,2);
+  assert.deepEqual(await f.store.get(orderKey(f.session.id)),before);
+});
+
+test('Scanning does not issue historic, unpaid, unrelated or refunded purchases',async()=>{
+  for (const change of [{created:90},{created:500},{payment_status:'unpaid'},{payment_link:null},{livemode:true}]) {
+    const f=scheduledFixture();Object.assign(f.session,change);
+    await f.service.reconcile();assert.equal(f.sent.size,0);
+  }
+  const f=scheduledFixture();f.session.payment_intent.latest_charge.refunded=true;
+  await assert.rejects(f.service.reconcile(), /review required/);assert.equal(f.sent.size,0);
+});
+
+test('Earlier gift goes to owner review alone, survives removing the setting and still blocks disputes',async()=>{
+  const f=scheduledFixture();f.config.start=f.session.created+1;
+  f.config.live=f.session.livemode=true;
+  f.config.ownerBackup='other@example.com';
+  f.config.recoveryPayment=f.session.payment_intent.id;
+  await assert.rejects(f.service.fulfil(f.session.id),/manual check/);
+  await f.service.reconcile();await f.service.reconcile();
+  assert.equal(f.sent.size,1);
+  const review=[...f.sent.values()][0].payload;
+  assert.deepEqual(review.to,[f.config.owner]);
+  assert.equal(review.bcc,undefined);
+  assert.match(review.text,/gift-card.html#code=LLT-/);
+  assert.equal((await f.store.get(orderKey(f.session.id))).emails.gift,undefined);
+  f.config.recoveryPayment='';
+  const {gifts,emailState}=await f.service.fulfil(f.session.id);
+  assert.equal(emailState,'held');
+  assert.ok(review.text.includes(gifts[0].code));
+  assert.equal((await f.service.card(gifts[0].code)).redeemed,false);
+  f.session.payment_intent.latest_charge.disputed=true;
+  await assert.rejects(f.service.redeem(details(gifts[0].code)),/cannot currently be redeemed/);
+  assert.equal(f.sent.size,1);
+});
+
+test('Failed historical review retries only the private owner copy even if the buyer opens checkout again',async()=>{
+  const f=scheduledFixture();f.config.start=f.session.created+1;
+  f.config.live=f.session.livemode=true;
+  f.config.recoveryPayment=f.session.payment_intent.id;
+  f.fail(); await f.service.reconcile(); f.recover(); f.advance(600000);
+  f.config.recoveryPayment='';
+  await f.service.retry();await f.service.fulfil(f.session.id);await f.service.retry();
+  assert.equal(f.sent.size,1);
+  assert.deepEqual([...f.sent.values()][0].payload.to,[f.config.owner]);
+});
+
+test('Recovery requires the exact approved charge and a unique matching checkout',async()=>{
+  for(const reason of ['mismatch','ambiguous','refunded','disputed']) {
+    const f=scheduledFixture(); f.config.start=f.session.created+1;
+    f.config.recoveryPayment=reason==='mismatch'?'pi_otherpayment':f.session.payment_intent.id;
+    if (reason==='ambiguous') {
+      const list=f.stripe.checkout.sessions.list;
+      f.stripe.checkout.sessions.list=params=>params.payment_intent?{data:[f.session],has_more:true}:list(params);
+    }
+    if (reason==='refunded'||reason==='disputed') f.session.payment_intent.latest_charge[reason]=true;
+    await assert.rejects(f.service.reconcile(),/review required/);
+    assert.equal(f.sent.size,0);
+  }
+});
+
+test('Only live owner alerts use a backup address. Test and customer messages stay isolated',async()=>{
+  for (const live of [false,true]) {
+    const f=fixture();f.config.ownerBackup='backup@example.com';f.config.live=f.session.livemode=live;
+    const {gifts}=await f.service.fulfil(f.session.id);
+    await f.service.redeem(details(gifts[0].code));
+    assert.equal(f.sent.size,4);
+    for (const [key,{payload}] of f.sent) {
+      assert.deepEqual(payload.bcc,live && key.includes('owner')?['backup@example.com']:undefined);
+      assert.ok(!payload.text.includes(f.session.id));
+    }
+  }
+});
 const details=code=>({code,name:'Gift Recipient',email:'recipient@example.com',address:'1 Example Street\nLondon',postcode:'SW1A 1AA',country:'United Kingdom',story:'Clara Wren'});
 
 test('Paid order is issued once under simultaneous webhook/landing page calls; every quantity has a code',async()=>{
@@ -71,6 +165,10 @@ test('Ambiguous email beyond Resend idempotency window requires manual review',a
   const f=fixture(); f.fail(); await f.service.fulfil(f.session.id);
   f.recover(); f.advance(24*3600000); await f.service.retry();
   assert.equal(f.sent.size,0); assert.equal((await f.store.get(orderKey(f.session.id))).emails.gift.state,'attention');
+  await f.service.retry();
+  assert.equal(f.sent.size,1);
+  assert.match([...f.sent.values()][0].payload.subject,/Action needed/);
+  await f.service.retry();assert.equal(f.sent.size,1);
 });
 
 test('Redemption persists exactly once, survives email failure, and never exposes the address through a code',async()=>{

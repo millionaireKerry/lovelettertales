@@ -16,6 +16,9 @@
   if (session || query.has('code')) history.replaceState(null,'',location.pathname + (code ? '#code=' + encodeURIComponent(code) : ''));
 
   var orderStatus = document.getElementById('order-status');
+  if (orderStatus && !session) {
+    orderStatus.textContent = 'We can’t show your order on this page because the payment reference is missing. Please don’t pay again. If your gift email hasn’t arrived, send the details below so we can check your order.';
+  }
   if (orderStatus && session) {
     var check = document.getElementById('check-order');
     async function loadOrder() {
@@ -29,7 +32,9 @@
           orderStatus.textContent = 'Your payment is confirmed. Please send us your chosen story and delivery address using the contact page so we can prepare your letters.';
           return;
         }
-        orderStatus.textContent = order.emailState === 'accepted' ? 'Your gift is ready. We’ve submitted your gift email for delivery. You can also open your card below.' : 'Your gift is ready below. Your email is still awaiting delivery; you can use your card now and contact us if it does not arrive.';
+        var mailFailed = order.emailState === 'attention' || ['bounced','failed','complained'].includes(order.delivery);
+        orderStatus.textContent = mailFailed ? 'Your gift is ready, but there was a problem with the email. Save your card below now and contact us for help.' :
+          order.emailState === 'accepted' ? 'Your gift is ready. We’ve submitted your gift email for delivery. You can also open your card below.' : 'Your gift is ready below. Please save it now and contact us if your email does not arrive.';
         document.getElementById('legacy-personalisation').hidden = true;
         order.gifts.forEach(function (gift, i) {
           var p = document.createElement('p');

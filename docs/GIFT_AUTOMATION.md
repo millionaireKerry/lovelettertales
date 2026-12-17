@@ -21,7 +21,10 @@ key needs sending permission restricted to lovelettertales.com.
 
 Verify the domain in Resend using its displayed DNS records. Preserve existing
 Namecheap Private Email MX and SPF records. Use `gifts@lovelettertales.com` as
-sender and Kerry's Outlook address as Reply-To and owner alert destination.
+sender. Set the agreed primary inbox for LLT_OWNER_EMAIL and LLT_REPLY_TO.
+LLT_OWNER_BACKUP_EMAIL optionally receives a blind copy of live owner alerts
+only. Keep both private. Configure and confirm Netlify form notifications
+separately for contact, personalisation and legacy redemption requests.
 Disable click/open tracking for transactional gift messages: the links are
 private redemption capabilities.
 
@@ -77,7 +80,23 @@ read it. The optional `delivery` field comes from signed Resend events; when the
 callback is not configured, check the provider's dashboard. `redeemed` details
 include a fulfilment status of `awaiting-preparation` until handled by the team.
 
-The retry function runs every ten minutes in production. Transient failures stay
+Every ten minutes the scheduled function checks completed Checkout Sessions
+created since activation in the past seven days as well as retrying known orders.
+Only paid, validated Payment Links qualify. A missed webhook and a late webhook
+use the same order record. Check the scheduled function logs for failures.
+The activation time must be the true go-live time even if the webhook is down.
+
+For a single earlier paid gift, first check the payment, older forms, the order
+store, any manual gift and Resend delivery records. To prepare a private review
+copy set LLT_RECOVER_PAYMENT_INTENT in the matching Netlify
+context to that one payment ID and deploy. The next scheduled run verifies a
+unique checkout, checks for refunds and disputes, then prepares a card for
+the primary owner only. No customer email is queued for that payment.
+Verify the owner alert in Resend. Remove the setting
+and redeploy. The saved order remains redeemable with ongoing payment checks.
+Never use this for a manual card that is already in circulation.
+
+Transient failures stay
 pending with a stable idempotency key and immutable email payload. A failed or
 ambiguous send older than 23 hours becomes `attention`, because Resend retains
 idempotency keys for only 24 hours. Check Resend before any manual reissue.

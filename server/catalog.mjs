@@ -21,6 +21,8 @@ export function configuration(env = process.env) {
   if (!prefix.test(env.STRIPE_SECRET_KEY || '')) throw new Error('Wrong Stripe key mode');
   const start = Date.parse(env.LLT_AUTOMATION_START_AT || '');
   if (!Number.isFinite(start)) throw new Error('Set the activation time before enabling');
+  const recoveryPayment = env.LLT_RECOVER_PAYMENT_INTENT || '';
+  if (recoveryPayment && !/^pi_[a-zA-Z0-9]{8,60}$/.test(recoveryPayment)) throw new Error('Invalid recovery payment');
   for (const key of ['RESEND_API_KEY', 'LLT_FROM_EMAIL', 'LLT_OWNER_EMAIL', 'STRIPE_WEBHOOK_SECRET']) {
     if (!env[key]) throw new Error(`Missing ${key}`);
   }
@@ -30,7 +32,7 @@ export function configuration(env = process.env) {
   const links = live ? LIVE_LINKS : JSON.parse(env.LLT_TEST_LINKS_JSON || '{}');
   if (!Object.keys(links).length) throw new Error('No test payment link configured');
   return { live, start: Math.floor(start / 1000), site: site.origin, links,
-    from: env.LLT_FROM_EMAIL, owner: env.LLT_OWNER_EMAIL,
+    from: env.LLT_FROM_EMAIL, owner: env.LLT_OWNER_EMAIL, ownerBackup: env.LLT_OWNER_BACKUP_EMAIL, recoveryPayment,
     replyTo: env.LLT_REPLY_TO || env.LLT_OWNER_EMAIL, testRecipient: env.LLT_TEST_RECIPIENT,
     storeName: `llt-orders-v1-${live ? 'live' : 'test'}` };
 }
