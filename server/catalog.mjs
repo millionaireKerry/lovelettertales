@@ -1,3 +1,5 @@
+import { productionSite } from './deployment.mjs';
+
 // Match existing Payment Links, never a price or plan supplied by the browser.
 export const LIVE_LINKS = Object.freeze({
   '7sY9AS8fX2Zgdgw9kY1Nu02': { months: 3, zone: 'UK', amount: 3499 },
@@ -12,11 +14,13 @@ export const LIVE_LINKS = Object.freeze({
   'bJe6oGfIp57o4K07cQ1Nu06': { months: 0, zone: 'international', amount: 17999 },
 });
 
-export function configuration(env = process.env) {
+export function configuration(env = process.env, builtSite = productionSite) {
   if (env.LLT_AUTOMATION_ENABLED !== 'true') throw new Error('Automation is not enabled');
   const live = env.LLT_MODE === 'live';
   if (!live && env.LLT_MODE !== 'test') throw new Error('Set LLT_MODE');
-  if (live && env.CONTEXT !== 'production') throw new Error('Live sending is production-only');
+  if (live && (!builtSite || builtSite !== env.SITE_ID || (env.CONTEXT && env.CONTEXT !== 'production'))) {
+    throw new Error('Live sending requires a production build for this site');
+  }
   const prefix = live ? /^(sk|rk)_live_/ : /^(sk|rk)_test_/;
   if (!prefix.test(env.STRIPE_SECRET_KEY || '')) throw new Error('Wrong Stripe key mode');
   const start = Date.parse(env.LLT_AUTOMATION_START_AT || '');
