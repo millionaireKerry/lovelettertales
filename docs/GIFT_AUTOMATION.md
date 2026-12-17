@@ -87,11 +87,12 @@ use the same order record. Check the scheduled function logs for failures.
 The activation time must be the true go-live time even if the webhook is down.
 
 For a single earlier paid gift, first check the payment, older forms, the order
-store, any manual gift and Resend delivery records. Obtain approval to send the
-delayed gift. Only then set LLT_RECOVER_PAYMENT_INTENT in the matching Netlify
+store, any manual gift and Resend delivery records. To prepare a private review
+copy set LLT_RECOVER_PAYMENT_INTENT in the matching Netlify
 context to that one payment ID and deploy. The next scheduled run verifies a
-unique checkout, checks for refunds and disputes, then issues one order with a
-brief apology. Verify the card and owner alert in Resend. Remove the setting
+unique checkout, checks for refunds and disputes, then prepares a card for
+the primary owner only. No customer email is queued for that payment.
+Verify the owner alert in Resend. Remove the setting
 and redeploy. The saved order remains redeemable with ongoing payment checks.
 Never use this for a manual card that is already in circulation.
 

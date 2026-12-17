@@ -71,19 +71,38 @@ test('Scanning does not issue historic, unpaid, unrelated or refunded purchases'
   await assert.rejects(f.service.reconcile(), /review required/);assert.equal(f.sent.size,0);
 });
 
-test('One reviewed earlier gift survives removing the setting, still blocks disputes and cannot be replayed',async()=>{
+test('Earlier gift goes to owner review alone, survives removing the setting and still blocks disputes',async()=>{
   const f=scheduledFixture();f.config.start=f.session.created+1;
+  f.config.live=f.session.livemode=true;
+  f.config.ownerBackup='other@example.com';
   f.config.recoveryPayment=f.session.payment_intent.id;
   await assert.rejects(f.service.fulfil(f.session.id),/manual check/);
   await f.service.reconcile();await f.service.reconcile();
-  assert.equal(f.sent.size,2);
-  assert.match([...f.sent.values()][0].payload.text,/sorry for the delay/);
+  assert.equal(f.sent.size,1);
+  const review=[...f.sent.values()][0].payload;
+  assert.deepEqual(review.to,[f.config.owner]);
+  assert.equal(review.bcc,undefined);
+  assert.match(review.text,/gift-card.html#code=LLT-/);
+  assert.equal((await f.store.get(orderKey(f.session.id))).emails.gift,undefined);
   f.config.recoveryPayment='';
-  const {gifts}=await f.service.fulfil(f.session.id);
+  const {gifts,emailState}=await f.service.fulfil(f.session.id);
+  assert.equal(emailState,'held');
+  assert.ok(review.text.includes(gifts[0].code));
   assert.equal((await f.service.card(gifts[0].code)).redeemed,false);
   f.session.payment_intent.latest_charge.disputed=true;
   await assert.rejects(f.service.redeem(details(gifts[0].code)),/cannot currently be redeemed/);
-  assert.equal(f.sent.size,2);
+  assert.equal(f.sent.size,1);
+});
+
+test('Failed historical review retries only the private owner copy even if the buyer opens checkout again',async()=>{
+  const f=scheduledFixture();f.config.start=f.session.created+1;
+  f.config.live=f.session.livemode=true;
+  f.config.recoveryPayment=f.session.payment_intent.id;
+  f.fail(); await f.service.reconcile(); f.recover(); f.advance(600000);
+  f.config.recoveryPayment='';
+  await f.service.retry();await f.service.fulfil(f.session.id);await f.service.retry();
+  assert.equal(f.sent.size,1);
+  assert.deepEqual([...f.sent.values()][0].payload.to,[f.config.owner]);
 });
 
 test('Recovery requires the exact approved charge and a unique matching checkout',async()=>{

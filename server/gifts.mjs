@@ -41,6 +41,7 @@ export function createGiftService({ store, stripe, send, config, now = Date.now 
     if (plan.months && (!charge || typeof charge !== 'object' || !charge.paid || charge.refunded || charge.amount_refunded > 0 || charge.disputed)) throw new PublicError('This payment cannot currently be redeemed. Please contact us.', 409);
     const email = s.customer_details?.email || s.customer_email;
     if (!emailPattern.test(email || '') || email.length > 254) throw new PublicError('This order needs an email address checked. Please contact us.', 409);
+    if (recoveryPayment && email.toLowerCase() === config.owner.trim().toLowerCase()) throw new PublicError('Owner and buyer must differ for private review.',409);
     return { s, plan, quantity:line.quantity, email };
   }
 
@@ -106,7 +107,7 @@ export function createGiftService({ store, stripe, send, config, now = Date.now 
     // The unguessable Checkout Session ID is a buyer-only capability. No address,
     // buyer email, API credentials or provider response is returned to the browser.
     return { gifts:order.gifts.map(g => ({code:g.code, months:order.plan.months, zone:order.plan.zone,
-      redeemed:!!g.redemption})), emailState:order.emails.gift?.state || 'not-applicable',
+      redeemed:!!g.redemption})), emailState:order.reviewedRecovery ? 'held' : (order.emails.gift?.state || 'not-applicable'),
       delivery:order.emails.gift?.delivery || null };
   }
 

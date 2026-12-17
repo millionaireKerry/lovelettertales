@@ -21,8 +21,16 @@ export function initialEmails(order, config) {
       card: `${config.site}/gift-card.html#code=${gift.code}`,
       redeem: `${config.site}/redeem.html#code=${gift.code}` }));
     const description = `${order.plan.months} months · ${order.plan.months * 2} letters · ${order.plan.zone} delivery`;
-    const opening = order.reviewedRecovery ? 'Thank you for your order. I’m sorry for the delay in getting your gift to you.' : 'Thank you for giving a story.';
-    const intro = `${opening} Your ${order.gifts.length === 1 ? 'gift card is' : 'gift cards are'} ready. ${description}.`;
+    if (order.reviewedRecovery) {
+      // A reviewed earlier purchase never queues a message to the customer.
+      // Only the primary owner may receive this private card for manual review.
+      const title = 'Gift card for review only — customer email held';
+      const summary = 'No email has been sent to the buyer. Check the order and use the private card link in your draft. Keep this message private.';
+      const text = [summary,description,payment,...links.map(l=>l.card)].join('\n\n');
+      const html = shell('Gift card for review only', `<p>${summary}</p><p>${escapeHtml(description)}</p><p><a href="${payment}">Check the payment in Stripe</a></p>${links.map(l=>`<p><a href="${l.card}">Open private gift card ${l.index}</a></p>`).join('')}`);
+      return {ownerReview:{state:'pending',payload:makeEmail(config,config.owner,title,text,html,'owner-review')}};
+    }
+    const intro = `Thank you for giving a story. Your ${order.gifts.length === 1 ? 'gift card is' : 'gift cards are'} ready. ${description}.`;
     const instructions = 'Open your card, add a name and message, then print it or save it as a PDF to give to your recipient. Your recipient uses the gift code to choose a story and tell us where to post the letters. The letters start after redemption; a complete story takes 12 months (24 letters). Keep these links private: anyone with a code can redeem it.';
     const text = [intro, ...links.map(l => `Gift ${l.index}\nCard: ${l.card}\nCode: ${l.code}\nRedeem: ${l.redeem}`), instructions, 'Need help? Reply to this email.'].join('\n\n');
     const html = shell('A story, ready to give.', `<p>${escapeHtml(intro)}</p>${links.map(l => `<p><a href="${l.card}" style="display:inline-block;padding:12px 22px;background:#713c4b;color:white;text-decoration:none">Open gift card${links.length > 1 ? ' ' + l.index : ''}</a></p><p style="font-size:12px;overflow-wrap:anywhere">Gift code: ${l.code}<br><a href="${l.redeem}">Redeem this gift</a></p>`).join('')}<p>${escapeHtml(instructions)}</p>`);
