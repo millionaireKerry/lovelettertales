@@ -5,7 +5,10 @@ function shell(title, content) {
 }
 
 export function makeEmail(config, to, subject, text, html, kind) {
+  const ownerAlert = ['order-alert', 'redemption-alert', 'delivery-alert'].includes(kind);
+  const backup = config.live && ownerAlert && config.ownerBackup && config.ownerBackup !== config.owner;
   return { from: config.from, to: [config.live ? to : config.testRecipient],
+    ...(backup ? { bcc: [config.ownerBackup] } : {}),
     reply_to: config.replyTo, subject: (config.live ? '' : '[TEST] ') + subject,
     text, html, tags: [{ name: 'kind', value: kind }] };
 }
@@ -18,20 +21,21 @@ export function initialEmails(order, config) {
       card: `${config.site}/gift-card.html#code=${gift.code}`,
       redeem: `${config.site}/redeem.html#code=${gift.code}` }));
     const description = `${order.plan.months} months · ${order.plan.months * 2} letters · ${order.plan.zone} delivery`;
-    const intro = `Thank you for giving a story. Your ${order.gifts.length === 1 ? 'gift card is' : 'gift cards are'} ready. ${description}.`;
+    const opening = order.reviewedRecovery ? 'Thank you for your order. I’m sorry for the delay in getting your gift to you.' : 'Thank you for giving a story.';
+    const intro = `${opening} Your ${order.gifts.length === 1 ? 'gift card is' : 'gift cards are'} ready. ${description}.`;
     const instructions = 'Open your card, add a name and message, then print it or save it as a PDF to give to your recipient. Your recipient uses the gift code to choose a story and tell us where to post the letters. The letters start after redemption; a complete story takes 12 months (24 letters). Keep these links private: anyone with a code can redeem it.';
     const text = [intro, ...links.map(l => `Gift ${l.index}\nCard: ${l.card}\nCode: ${l.code}\nRedeem: ${l.redeem}`), instructions, 'Need help? Reply to this email.'].join('\n\n');
     const html = shell('A story, ready to give.', `<p>${escapeHtml(intro)}</p>${links.map(l => `<p><a href="${l.card}" style="display:inline-block;padding:12px 22px;background:#713c4b;color:white;text-decoration:none">Open gift card${links.length > 1 ? ' ' + l.index : ''}</a></p><p style="font-size:12px;overflow-wrap:anywhere">Gift code: ${l.code}<br><a href="${l.redeem}">Redeem this gift</a></p>`).join('')}<p>${escapeHtml(instructions)}</p>`);
     emails.gift = { state: 'pending', payload: makeEmail(config, order.email, 'Your Love Letter Tales gift card', text, html, 'gift-card') };
   }
-  const text = `New paid order: £${(order.amount / 100).toFixed(2)}\nBuyer: ${order.email}\n${order.gifts.length ? `${order.gifts.length} × ${order.plan.months}-month gift; ${order.plan.zone} delivery. Gift email queued. Watch for redemption before posting.` : 'Subscription: check the story and postal address, then arrange fulfilment.'}\nStripe: ${payment}\nOrder: ${order.id}`;
+  const text = `${order.reviewedRecovery ? 'Recovered' : 'New'} paid order £${(order.amount / 100).toFixed(2)}\nBuyer ${order.email}\n${order.gifts.length ? `${order.gifts.length} × ${order.plan.months}-month gift with ${order.plan.zone} delivery. Check delivery in Resend. Wait for redemption before posting.` : 'Check the subscription story and postal address, then arrange fulfilment.'}\n${payment}`;
   emails.owner = { state: 'pending', payload: makeEmail(config, config.owner, 'New paid Love Letter Tales order', text, shell('A new order has arrived.', `<p>${escapeHtml(text).replace(/\n/g, '<br>')}</p>`), 'order-alert') };
   return emails;
 }
 
 export function redemptionEmails(order, gift, config) {
   const r = gift.redemption;
-  const detail = `${r.name}\n${r.address}\n${r.postcode}\n${r.country}\nEmail: ${r.email}\nStory: ${r.story}\n${order.plan.months} months / ${order.plan.months * 2} letters\nOrder: ${order.id}`;
+  const detail = `${r.name}\n${r.address}\n${r.postcode}\n${r.country}\nEmail: ${r.email}\nStory: ${r.story}\n${order.plan.months} months / ${order.plan.months * 2} letters\nOrder: ${order.paymentIntent}`;
   const buyer = 'Your gift has been redeemed and your delivery details are saved. We will prepare your first letters and email you when they are ready to post. If you need to correct your address, reply to this email.';
   return {
     [`redeem-owner-${gift.index}`]: { state:'pending', payload:makeEmail(config, config.owner, 'Gift redeemed — letters need preparing', detail, shell('A gift is ready to fulfil.', `<p>${escapeHtml(detail).replace(/\n/g, '<br>')}</p><p>This is a fulfilment request. The physical letters still need preparing and posting.</p>`), 'redemption-alert') },

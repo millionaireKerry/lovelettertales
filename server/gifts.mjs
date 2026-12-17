@@ -9,16 +9,29 @@ const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const idOf = object => typeof object === 'string' ? object : object?.id;
 
 export function createGiftService({ store, stripe, send, config, now = Date.now }) {
-  async function paidSession(id) {
+  async function paidSession(id, recoveryPayment) {
     if (!/^cs_(live|test)_[A-Za-z0-9]+$/.test(id || '') || id.length > 240) throw new PublicError('This order link is not valid.');
     const s = await stripe.checkout.sessions.retrieve(id, { expand:['payment_intent.latest_charge'] });
-    if (s.livemode !== config.live || s.created < config.start) throw new PublicError('This order needs a manual check. Please contact us.', 409);
+    if (s.id !== id || s.livemode !== config.live || !Number.isInteger(s.created)) throw new PublicError('This order needs a manual check. Please contact us.', 409);
+    const payment = idOf(s.payment_intent);
+    if (recoveryPayment && (recoveryPayment !== config.recoveryPayment || payment !== recoveryPayment || s.created >= config.start)) {
+      throw new PublicError('Recovery payment does not match.', 409);
+    }
+    if (s.created < config.start && !recoveryPayment) {
+      // Only the scheduled job can enrol one reviewed purchase. Removing the
+      // setting later must not invalidate a gift that has already been issued.
+      const saved = await store.get(orderKey(id), {type:'json'});
+      if (!payment || saved?.reviewedRecovery !== true || saved.paymentIntent !== payment) {
+        throw new PublicError('This order needs a manual check. Please contact us.', 409);
+      }
+    }
     if (s.status !== 'complete' || s.payment_status !== 'paid') throw new PublicError('Payment is not confirmed yet. Please check again shortly.', 409);
     if (!s.payment_link) throw new PublicError('This order needs a manual check. Please contact us.', 409);
     const link = await stripe.paymentLinks.retrieve(idOf(s.payment_link));
     const url = new URL(link.url);
     const plan = url.origin === 'https://buy.stripe.com' && config.links[url.pathname.slice(1)];
     if (!plan || ![0,3,6,12].includes(plan.months) || !['UK','international'].includes(plan.zone)) throw new PublicError('This order is not an eligible gift purchase.', 409);
+    if (recoveryPayment && !plan.months) throw new PublicError('Only gifts can be recovered.',409);
     const items = await stripe.checkout.sessions.listLineItems(id, { limit:100 });
     if (items.has_more || items.data.length !== 1) throw new PublicError('This order needs a manual check. Please contact us.', 409);
     const line = items.data[0];
@@ -35,19 +48,58 @@ export function createGiftService({ store, stripe, send, config, now = Date.now 
     for (const gift of order.gifts) await store.setJSON(codeKey(gift.code), { id:order.id, index:gift.index }, { onlyIfNew:true });
   }
 
-  async function fulfil(id) {
-    const { s, plan, quantity, email } = await paidSession(id);
+  async function issue(id, recoveryPayment) {
+    const { s, plan, quantity, email } = await paidSession(id, recoveryPayment);
     let order = await mutate(store, orderKey(id), existing => {
       if (existing) return undefined;
       const created = { id, createdAt:now(), paymentIntent:idOf(s.payment_intent) || id,
         email, amount:s.amount_total, plan, status:'paid',
         gifts:plan.months ? Array.from({length:quantity}, (_, index) => ({ index, code:newCode() })) : [] };
+      if (recoveryPayment) created.reviewedRecovery = true;
       created.emails = initialEmails(created, config);
       return created;
     });
     await repairIndexes(order);
     await dispatch(id);
     return publicOrder(await store.get(orderKey(id), { type:'json' }));
+  }
+
+  // Neither a browser nor an incoming event may set a recovery exception.
+  const fulfil = id => issue(id);
+
+  function flagDelivery(order, name, reason) {
+    if (name !== 'gift' && !name.startsWith('redeem-customer-')) return;
+    const key = 'owner-delivery-' + hash(name).slice(0,12);
+    const text = `A customer email needs checking. ${reason}\nCheck delivery before resending.\nhttps://resend.com/emails\nPayment ${order.paymentIntent}`;
+    order.emails[key] ??= {state:'pending',payload:makeEmail(config,config.owner,'Action needed — check a Love Letter Tales email',text,`<p>${text.replace(/\n/g,'<br>')}</p>`,'delivery-alert')};
+  }
+
+  async function reconcile() {
+    const since = Math.max(config.start, Math.floor(now()/1000) - 7*86400);
+    let failures = 0;
+    async function check(session, recoveryPayment) {
+      if (session.livemode !== config.live || session.status !== 'complete' || session.payment_status !== 'paid' ||
+          !session.payment_link || (!recoveryPayment && session.created < since)) {
+        if (recoveryPayment) failures++;
+        return;
+      }
+      if (await store.get(orderKey(session.id), {type:'json'})) return;
+      try { await issue(session.id, recoveryPayment); }
+      catch { failures++; } // Leave the next paid order eligible even if one fails.
+    }
+    if (config.recoveryPayment) {
+      try {
+        const page = await stripe.checkout.sessions.list({payment_intent:config.recoveryPayment,limit:2});
+        if (page.has_more || page.data.length !== 1) failures++;
+        else await check(page.data[0], config.recoveryPayment);
+      } catch { failures++; }
+    }
+    // Stripe's async iterator follows pagination. Re-read every candidate
+    // through paidSession instead of trusting the list response or price.
+    for await (const session of stripe.checkout.sessions.list({status:'complete',created:{gte:since},limit:100})) {
+      await check(session);
+    }
+    if (failures) throw new Error('Paid checkout review required. Check Stripe and the private order store.');
   }
 
   function publicOrder(order) {
@@ -114,7 +166,9 @@ export function createGiftService({ store, stripe, send, config, now = Date.now 
         // Resend retains idempotency keys for 24h. Stop before that window ends;
         // an ambiguous send must be checked manually, never blindly reissued.
         if (message.firstAttempt !== undefined && now() - message.firstAttempt >= 23 * 3600000) {
-          message.state = 'attention'; message.reason = 'Check Resend before retrying: idempotency window ended'; return current;
+          message.state = 'attention'; message.reason = 'Automatic retries have stopped. Check Resend for an earlier send.';
+          flagDelivery(current,name,message.reason);
+          return current;
         }
         message.firstAttempt ??= now();
         message.attempts = (message.attempts || 0) + 1;
@@ -142,6 +196,7 @@ export function createGiftService({ store, stripe, send, config, now = Date.now 
           if (target.lease !== lease) return undefined;
           target.state = error.permanent ? 'attention' : 'pending';
           target.reason = error.permanent ? 'Email provider rejected the message; review configuration' : 'Email send not confirmed; retry scheduled';
+          if (error.permanent) flagDelivery(current,name,target.reason);
           target.nextAttempt = now() + Math.min(3600000, 60000 * 2 ** Math.min(target.attempts, 6));
           delete target.lease; delete target.leaseUntil;
           return current;
@@ -165,10 +220,8 @@ export function createGiftService({ store, stripe, send, config, now = Date.now 
       const message = current?.emails[ref.name];
       if (!message || (message.deliveryAt || 0) >= timestamp) return undefined;
       message.delivery = event.type.slice(6); message.deliveryAt = timestamp;
-      if (['bounced','failed','complained'].includes(message.delivery) && !ref.name.startsWith('owner') && !ref.name.includes('owner')) {
-        const name = 'owner-delivery-' + hash(ref.name).slice(0,12);
-        const text = `An order email was ${message.delivery}. Check Resend and contact the buyer before sending again.\nOrder: ${ref.id}\nEmail record: ${providerId}\nhttps://resend.com/emails/${providerId}`;
-        current.emails[name] ??= {state:'pending',payload:makeEmail(config,config.owner,'Action needed — an order email did not arrive',text,`<p>${text.replace(/\n/g,'<br>')}</p>`,'delivery-alert')};
+      if (['bounced','failed','complained'].includes(message.delivery)) {
+        flagDelivery(current,ref.name,`Delivery status was ${message.delivery}. https://resend.com/emails/${providerId}`);
       }
       return current;
     });
@@ -195,5 +248,5 @@ export function createGiftService({ store, stripe, send, config, now = Date.now 
       }
     }
   }
-  return { fulfil, card, redeem, dispatch, delivery, retry };
+  return { fulfil, card, redeem, dispatch, delivery, retry, reconcile };
 }
